@@ -4,6 +4,7 @@ import time
 import json
 import uuid
 import os
+import copy
 import modal
 
 # Keep the node directory importable so `add_local_python_source("workflow_inputs")`
@@ -20,7 +21,7 @@ if _NODE_DIR not in sys.path:
 # Bump this version whenever comfyapp.py (or a module it ships, like
 # workflow_inputs.py) changes. The custom node compares this against the last
 # deployed version and re-runs `modal deploy` only when the version changes.
-COMFYAPP_VERSION = "2.1.1"
+COMFYAPP_VERSION = "2.1.2"
 
 APP_NAME = "comfyui"
 VOLUME_NAME = "comfyui-models"
