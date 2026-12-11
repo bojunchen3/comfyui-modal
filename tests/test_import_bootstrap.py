@@ -50,6 +50,7 @@ def _load_init_module() -> ModuleType:
         "set_gpu",
         "get_gpu",
         "sync_custom_nodes",
+        "upload_custom_nodes_chunk",
         "get_sync_status",
         "upload_model_to_volume",
         "upload_model_chunk",

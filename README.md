@@ -10,7 +10,7 @@ No need to manage servers or pay for idle time. Modal spins up a GPU container o
 
 ## Features
 
-- 🚀 **On-demand GPU** — A10G, A100, or T4. Pay only for what you use.
+- 🚀 **On-demand GPU** — L4 (default), A10G, A100, or T4. Pay only for what you use.
 - ☁️ **Cloud model storage** — Models live in a Modal Volume, not on your local disk.
 - 🔄 **Auto-deploy** — ComfyUI deploys the Modal app automatically on startup when the app version changes.
 - 🔌 **One-click connect** — Enter your Modal token directly in the ComfyUI sidebar. No terminal needed.
@@ -148,9 +148,12 @@ Upload progress is shown in the banner at the top of the sidebar. If the Modal s
 
 | GPU | VRAM | Best for |
 |-----|------|----------|
-| **A10G** | 24 GB | SDXL, Flux, most workflows (default) |
-| **A100** | 40 GB | Large models, video, multi-LoRA stacks |
-| **T4** | 16 GB | Budget option — slower, cheapest |
+| **L4** | 24 GB | SDXL, Flux, most workflows (default, ~$0.74/GPU-hour) |
+| **A10G** | 24 GB | SDXL, Flux, general workloads (~$0.99/GPU-hour) |
+| **A100** | 40 GB | Large models, video, multi-LoRA stacks (~$2.19/GPU-hour) |
+| **T4** | 16 GB | Budget option — slower (~$0.54/GPU-hour) |
+
+GPU prices are Modal's listed base rates, converted from per-second billing and rounded. CPU, memory, and any region or execution multipliers are billed separately; see [Modal pricing](https://modal.com/pricing).
 
 ### Local mode
 
@@ -339,7 +342,7 @@ ComfyUI (local)
         └── Manages model downloads to Modal Volume
 ```
 
-The `comfyapp.py` file defines the Modal app — three independent GPU classes (`ComfyAPI` / `ComfyAPI_A100` / `ComfyAPI_T4`), each running a full ComfyUI server inside a Modal container.
+The `comfyapp.py` file defines the Modal app — four independent GPU classes (`ComfyAPI` / `ComfyAPI_L4` / `ComfyAPI_A100` / `ComfyAPI_T4`), each running a full ComfyUI server inside a Modal container.
 
 ---
 

@@ -257,7 +257,7 @@ except Exception as e:
 
 try:
     import modal as _modal_pkg
-    from modal_client import run_prompt, get_object_info, health_check, download_model, batch_download_models, delete_model, set_gpu, get_gpu, sync_custom_nodes, get_sync_status, upload_model_to_volume, upload_model_chunk, clear_cache
+    from modal_client import run_prompt, get_object_info, health_check, download_model, batch_download_models, delete_model, set_gpu, get_gpu, sync_custom_nodes, upload_custom_nodes_chunk, get_sync_status, upload_model_to_volume, upload_model_chunk, clear_cache
     _modal_available = True
     _maybe_auto_deploy()
 except ImportError:
@@ -275,11 +275,12 @@ except ImportError:
     def batch_download_models(*a, **kw): raise RuntimeError("modal not installed")
     def delete_model(*a, **kw): raise RuntimeError("modal not installed")
     def sync_custom_nodes(*a, **kw): raise RuntimeError("modal not installed")
+    def upload_custom_nodes_chunk(*a, **kw): raise RuntimeError("modal not installed")
     def get_sync_status(*a, **kw): raise RuntimeError("modal not installed")
     def upload_model_to_volume(*a, **kw): raise RuntimeError("modal not installed")
     def upload_model_chunk(*a, **kw): raise RuntimeError("modal not installed")
     def set_gpu(gpu): pass
-    def get_gpu(): return "a10g"
+    def get_gpu(): return "l4"
 
 _COMFYUI_ROOT = os.path.dirname(os.path.dirname(_NODE_DIR))
 
@@ -611,14 +612,24 @@ async def _upload_model_file(folder: str, name: str, path, size: int, on_progres
 
 
 async def _upload_custom_nodes(names, fingerprints: dict, on_progress=None) -> None:
-    """Upload custom node entries one at a time so no single request gets huge."""
+    """Upload changed custom node entries in bounded chunks."""
     root = _custom_nodes_root()
     names = list(names)
     for index, name in enumerate(names, start=1):
         if on_progress:
             on_progress(index, len(names), name)
         archive = await asyncio.to_thread(build_archive, root, [name])
-        await sync_custom_nodes(archive, {name: fingerprints.get(name, "")}, [])
+        upload_id = uuid.uuid4().hex
+        chunk_size = 1024 * 1024
+        for offset in range(0, len(archive), chunk_size):
+            chunk = archive[offset:offset + chunk_size]
+            await upload_custom_nodes_chunk(upload_id, chunk, offset)
+        await sync_custom_nodes(
+            b"",
+            {name: fingerprints.get(name, "")},
+            [],
+            upload_id,
+        )
 
 
 async def _apply_preflight(preflight: _Preflight, notify) -> None:

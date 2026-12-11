@@ -3,6 +3,7 @@ import functools
 import modal
 
 _apis = {
+    "l4":   modal.Cls.from_name("comfyui", "ComfyAPI_L4"),
     "a10g": modal.Cls.from_name("comfyui", "ComfyAPI"),
     "a100": modal.Cls.from_name("comfyui", "ComfyAPI_A100"),
     "t4":   modal.Cls.from_name("comfyui", "ComfyAPI_T4"),
@@ -10,11 +11,12 @@ _apis = {
 _download_fn = modal.Function.from_name("comfyui", "download_model_to_volume")
 _batch_download_fn = modal.Function.from_name("comfyui", "batch_download_models")
 _sync_custom_nodes_fn = modal.Function.from_name("comfyui", "sync_custom_nodes_to_volume")
+_upload_custom_nodes_chunk_fn = modal.Function.from_name("comfyui", "upload_custom_nodes_chunk")
 _get_volume_status_fn = modal.Function.from_name("comfyui", "get_volume_status")
 _upload_model_fn = modal.Function.from_name("comfyui", "upload_model_to_volume")
 _upload_model_chunk_fn = modal.Function.from_name("comfyui", "upload_model_chunk")
 
-_current_gpu = "a10g"
+_current_gpu = "l4"
 _api_instances = {}
 
 
@@ -89,16 +91,22 @@ async def health_check() -> dict:
 
 
 @_modal_error_handler
-async def download_model(url: str, filename: str, save_path: str = "checkpoints", hf_token: str = "") -> dict:
+async def download_model(
+    url: str,
+    filename: str,
+    save_path: str = "checkpoints",
+    hf_token: str = "",
+    overwrite: bool = True,
+) -> dict:
     return await asyncio.to_thread(
-        lambda: _download_fn.remote(url=url, filename=filename, save_path=save_path, hf_token=hf_token),
+        lambda: _download_fn.remote(url=url, filename=filename, save_path=save_path, hf_token=hf_token, overwrite=overwrite),
     )
 
 
 @_modal_error_handler
-async def batch_download_models(items: list, hf_token: str = "") -> list:
+async def batch_download_models(items: list, hf_token: str = "", overwrite: bool = True) -> list:
     return await asyncio.to_thread(
-        lambda: _batch_download_fn.remote(items, hf_token=hf_token),
+        lambda: _batch_download_fn.remote(items, hf_token=hf_token, overwrite=overwrite),
     )
 
 
@@ -110,9 +118,16 @@ async def delete_model(folder: str, filename: str) -> dict:
 
 
 @_modal_error_handler
-async def sync_custom_nodes(archive_data: bytes, fingerprints: dict = None, delete: list = None) -> dict:
+async def upload_custom_nodes_chunk(upload_id: str, chunk_data: bytes, offset: int) -> dict:
     return await asyncio.to_thread(
-        lambda: _sync_custom_nodes_fn.remote(archive_data, fingerprints or {}, delete or []),
+        lambda: _upload_custom_nodes_chunk_fn.remote(upload_id, chunk_data, offset),
+    )
+
+
+@_modal_error_handler
+async def sync_custom_nodes(archive_data: bytes = b"", fingerprints: dict = None, delete: list = None, upload_id: str = "") -> dict:
+    return await asyncio.to_thread(
+        lambda: _sync_custom_nodes_fn.remote(archive_data, fingerprints or {}, delete or [], upload_id),
     )
 
 

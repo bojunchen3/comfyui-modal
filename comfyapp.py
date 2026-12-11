@@ -20,7 +20,7 @@ if _NODE_DIR not in sys.path:
 # Bump this version whenever comfyapp.py (or a module it ships, like
 # workflow_inputs.py) changes. The custom node compares this against the last
 # deployed version and re-runs `modal deploy` only when the version changes.
-COMFYAPP_VERSION = "2.1.0"
+COMFYAPP_VERSION = "2.1.1"
 
 APP_NAME = "comfyui"
 VOLUME_NAME = "comfyui-models"
@@ -34,7 +34,42 @@ NODE_MANIFEST_NAME = ".comfyui-modal-manifest.json"
 # Model uploads are written under this suffix and renamed when complete.
 PARTIAL_SUFFIX = ".part"
 
-SUPPORTED_GPUS = ["a10g", "a100", "t4"]
+SUPPORTED_GPUS = ["l4", "a10g", "a100", "t4"]
+
+
+def _migrate_legacy_anima_lllite_inputs(workflow: dict) -> dict:
+    """Convert old Anima LLLite file-picker inputs to current ModelPatchLoader links."""
+    normalized = copy.deepcopy(workflow)
+    for node_id, node in list(normalized.items()):
+        if not isinstance(node, dict) or node.get("class_type") != "AnimaLLLiteApply":
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict) or inputs.get("model_patch") is not None:
+            continue
+
+        legacy_patch_path = inputs.get("strength")
+        if not isinstance(legacy_patch_path, str):
+            continue
+        patch_name = legacy_patch_path.replace("\\", "/").rsplit("/", 1)[-1]
+        if not patch_name.lower().endswith(".safetensors"):
+            continue
+
+        loader_id = f"modal_compat_model_patch_{node_id}"
+        suffix = 2
+        while loader_id in normalized:
+            loader_id = f"modal_compat_model_patch_{node_id}_{suffix}"
+            suffix += 1
+        normalized[loader_id] = {
+            "class_type": "ModelPatchLoader",
+            "inputs": {"name": patch_name},
+        }
+        inputs["model_patch"] = [loader_id, 0]
+        inputs["strength"] = 1.0
+        print(
+            f"[comfyui-modal] Migrated legacy AnimaLLLiteApply node {node_id} "
+            f"to ModelPatchLoader({patch_name})"
+        )
+    return normalized
 
 
 def _read_node_manifest() -> dict:
@@ -130,35 +165,56 @@ def ui():
     timeout=1800,
     volumes={MODELS_PATH: vol},
 )
-def download_model_to_volume(url: str, filename: str, save_path: str = "checkpoints", hf_token: str = ""):
+def download_model_to_volume(
+    url: str,
+    filename: str,
+    save_path: str = "checkpoints",
+    hf_token: str = "",
+    overwrite: bool = True,
+):
     import httpx
     from pathlib import Path
 
     dest = Path(MODELS_PATH) / save_path / filename
     dest.parent.mkdir(parents=True, exist_ok=True)
 
-    if dest.exists():
+    existed_before = dest.exists()
+    if existed_before and not overwrite:
         return {"status": "ok", "skipped": True, "path": str(dest)}
 
     headers = {}
     if hf_token and "huggingface.co" in url:
         headers["Authorization"] = f"Bearer {hf_token}"
 
-    with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=1800) as r:
-        r.raise_for_status()
-        total = int(r.headers.get("content-length", 0))
-        downloaded = 0
-        with open(dest, "wb") as f:
-            for chunk in r.iter_bytes(chunk_size=1048576):
-                f.write(chunk)
-                downloaded += len(chunk)
-                if total:
-                    pct = downloaded / total * 100
-                    sys.stdout.write(f"\r  {pct:.1f}%  ({downloaded // 1024**2} MB / {total // 1024**2} MB)")
-                    sys.stdout.flush()
-
-    vol.commit()
-    return {"status": "ok", "path": str(dest)}
+    temp_dest = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.part")
+    downloaded = 0
+    try:
+        with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=1800) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("content-length", 0))
+            with open(temp_dest, "wb") as f:
+                for chunk in r.iter_bytes(chunk_size=1048576):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if total:
+                        pct = downloaded / total * 100
+                        sys.stdout.write(f"\r  {pct:.1f}%  ({downloaded // 1024**2} MB / {total // 1024**2} MB)")
+                        sys.stdout.flush()
+                f.flush()
+                os.fsync(f.fileno())
+        if downloaded == 0:
+            raise RuntimeError(f"Download returned an empty file: {url}")
+        os.replace(temp_dest, dest)
+        vol.commit()
+    except Exception:
+        try:
+            temp_dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {"status": "ok", "path": str(dest), "size": downloaded, "overwritten": existed_before}
 
 
 @app.function(
@@ -168,13 +224,19 @@ def download_model_to_volume(url: str, filename: str, save_path: str = "checkpoi
     timeout=1800,
     volumes={MODELS_PATH: vol},
 )
-def batch_download_models(items: list, hf_token: str = "") -> list:
-    results = list(
-        download_model_to_volume.starmap(
-            [(item["url"], item["filename"], item.get("save_path", "checkpoints"), hf_token) for item in items]
+def batch_download_models(items: list, hf_token: str = "", overwrite: bool = True) -> list:
+    """Download multiple models; per-item overwrite can override the batch setting."""
+    calls = [
+        (
+            item["url"],
+            item["filename"],
+            item.get("save_path", "checkpoints"),
+            hf_token,
+            item.get("overwrite", overwrite),
         )
-    )
-    return results
+        for item in items
+    ]
+    return list(download_model_to_volume.starmap(calls))
 
 
 @app.function(
@@ -184,7 +246,46 @@ def batch_download_models(items: list, hf_token: str = "") -> list:
     timeout=1800,
     volumes={CUSTOM_NODES_PATH: custom_nodes_vol},
 )
-def sync_custom_nodes_to_volume(archive_data: bytes, fingerprints: dict = None, delete: list = None) -> dict:
+def upload_custom_nodes_chunk(upload_id: str, chunk_data: bytes, offset: int) -> dict:
+    """Write one ordered archive chunk to a unique temporary file on the volume."""
+    import re
+    import os
+
+    if not re.fullmatch(r"[a-f0-9]{32}", upload_id):
+        raise ValueError("Invalid custom node upload ID")
+    if offset < 0 or not chunk_data:
+        raise ValueError("Invalid custom node archive chunk")
+
+    upload_dir = os.path.join(CUSTOM_NODES_PATH, ".uploads")
+    custom_nodes_vol.reload()
+    os.makedirs(upload_dir, exist_ok=True)
+    archive_path = os.path.join(upload_dir, f"{upload_id}.tar.gz")
+    mode = "wb" if offset == 0 else "r+b"
+    with open(archive_path, mode) as archive:
+        archive.seek(0, os.SEEK_END)
+        expected = archive.tell()
+        if expected != offset:
+            raise ValueError(f"Unexpected archive offset {offset}; expected {expected}")
+        archive.write(chunk_data)
+        archive.flush()
+        os.fsync(archive.fileno())
+    custom_nodes_vol.commit()
+    return {"status": "ok", "offset": offset + len(chunk_data)}
+
+
+@app.function(
+    image=util_image,
+    cpu=2,
+    memory=4096,
+    timeout=1800,
+    volumes={CUSTOM_NODES_PATH: custom_nodes_vol},
+)
+def sync_custom_nodes_to_volume(
+    archive_data: bytes = b"",
+    fingerprints: dict = None,
+    delete: list = None,
+    upload_id: str = "",
+) -> dict:
     """Apply an incremental custom node update to the volume.
 
     ``archive_data`` is a tar.gz whose top-level entries replace the entries of
@@ -195,12 +296,21 @@ def sync_custom_nodes_to_volume(archive_data: bytes, fingerprints: dict = None, 
     import tarfile
     import io
     import os
+    import re
     import shutil
 
     fingerprints = fingerprints or {}
     delete = delete or []
     custom_nodes_vol.reload()
     manifest = _read_node_manifest()
+
+    archive_path = ""
+    if upload_id:
+        if not re.fullmatch(r"[a-f0-9]{32}", upload_id):
+            raise ValueError("Invalid custom node upload ID")
+        archive_path = os.path.join(CUSTOM_NODES_PATH, ".uploads", f"{upload_id}.tar.gz")
+        if not os.path.isfile(archive_path):
+            raise FileNotFoundError("Custom node archive upload is incomplete or missing")
 
     def remove_entry(name: str) -> None:
         if not name or name.startswith(".") or "/" in name or "\\" in name:
@@ -216,11 +326,12 @@ def sync_custom_nodes_to_volume(archive_data: bytes, fingerprints: dict = None, 
         shutil.rmtree(staging_dir)
 
     updated = []
-    if archive_data:
+    if archive_data or archive_path:
         os.makedirs(staging_dir)
         buf = io.BytesIO(archive_data)
         staging_real = os.path.realpath(staging_dir)
-        with tarfile.open(fileobj=buf, mode="r:gz") as tar:
+        archive = tarfile.open(archive_path, mode="r:gz") if archive_path else tarfile.open(fileobj=buf, mode="r:gz")
+        with archive as tar:
             for member in tar.getmembers():
                 if member.name.startswith("/") or ".." in member.name.split("/"):
                     raise ValueError(f"Tar member '{member.name}' contains unsafe path")
@@ -237,6 +348,12 @@ def sync_custom_nodes_to_volume(archive_data: bytes, fingerprints: dict = None, 
             manifest[name] = str(fingerprints.get(name, ""))
             updated.append(name)
         shutil.rmtree(staging_dir)
+        if archive_path:
+            os.remove(archive_path)
+            try:
+                os.rmdir(os.path.dirname(archive_path))
+            except OSError:
+                pass
 
     removed = []
     for name in delete:
@@ -637,6 +754,7 @@ class _ComfyAPIMixin:
         import urllib.error
         from pathlib import Path
 
+        workflow = _migrate_legacy_anima_lllite_inputs(workflow)
         self._ensure_models(required_models)
         self._ensure_custom_nodes(required_nodes)
 
@@ -769,6 +887,22 @@ class _ComfyAPIMixin:
 )
 @modal.concurrent(max_inputs=4)
 class ComfyAPI(_ComfyAPIMixin):
+    pass
+
+
+@app.cls(
+    gpu="l4",
+    cpu=4,
+    memory=16384,
+    timeout=3600,
+    min_containers=0,
+    scaledown_window=60,
+    volumes={MODELS_PATH: vol, CUSTOM_NODES_PATH: custom_nodes_vol},
+    enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
+)
+@modal.concurrent(max_inputs=4)
+class ComfyAPI_L4(_ComfyAPIMixin):
     pass
 
 

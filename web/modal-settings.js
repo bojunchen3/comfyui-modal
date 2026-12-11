@@ -31,9 +31,10 @@ const DOWNLOAD_FOLDERS = [
 ];
 
 const GPU_OPTIONS = [
-  { value: "a10g",  label: "A10G - 24GB VRAM (recommended, ~$0.60/hr)" },
-  { value: "a100",  label: "A100 - 40GB VRAM (large models, ~$1.10/hr)" },
-  { value: "t4",    label: "T4 - 16GB VRAM (budget, ~$0.30/hr)" },
+  { value: "l4",    label: "L4 - 24GB VRAM (recommended, ~$0.74/hr)" },
+  { value: "a10g",  label: "A10G - 24GB VRAM (~$0.99/hr)" },
+  { value: "a100",  label: "A100 - 40GB VRAM (large models, ~$2.19/hr)" },
+  { value: "t4",    label: "T4 - 16GB VRAM (budget, ~$0.54/hr)" },
 ];
 
 const STORAGE_KEY_GPU    = "comfymodal_gpu";
@@ -919,7 +920,7 @@ function buildPanel() {
     gpuSelect.appendChild(o);
   }
 
-  const savedGpu = localStorage.getItem(STORAGE_KEY_GPU) || "a10g";
+  const savedGpu = localStorage.getItem(STORAGE_KEY_GPU) || "l4";
   gpuSelect.value = savedGpu;
   window._comfyModalGpu = savedGpu;
 

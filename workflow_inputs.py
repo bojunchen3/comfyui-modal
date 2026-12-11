@@ -33,8 +33,15 @@ def prepare_local_workflow_inputs(
             continue
 
         class_type = node.get("class_type")
-        if not isinstance(class_type, str) or not class_type.startswith("LoadImage"):
+
+        if not isinstance(class_type, str):
             continue
+
+        # Standard/custom LoadImage nodes use plain filenames, while custom
+        # nodes may store ComfyUI's annotated ``[input]``/``[output]`` path.
+        # Handle annotated references generically so subclasses such as
+        # UmeAiRT_BlockImageLoader are transferred too.
+        is_image_loader = class_type.startswith("LoadImage") or class_type == "Painter"
 
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
@@ -45,6 +52,8 @@ def prepare_local_workflow_inputs(
             if not isinstance(raw_reference, str) or not raw_reference:
                 continue
             if raw_reference.startswith(("http://", "https://")):
+                continue
+            if not is_image_loader and _ANNOTATED_INPUT_PATTERN.fullmatch(raw_reference) is None:
                 continue
 
             resolved = _resolve_local_reference(raw_reference, comfyui_root)
