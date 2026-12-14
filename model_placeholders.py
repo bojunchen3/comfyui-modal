@@ -1,16 +1,9 @@
 """Local zero-byte placeholders for models stored on the Modal volume.
 
-ComfyUI only lists model files it can see on local disk, so a model that lives
-only on the Modal volume never shows up in node dropdowns. For each such model
-we create an empty ``modal-<filename>`` file in the matching local ``models/``
-folder. Before a workflow is sent to Modal, the ``modal-`` prefix is stripped
-again so the remote ComfyUI loads the real file.
-
-Safety rules:
-- Only zero-byte ``modal-*`` files are ever treated as placeholders, so a real
-  model file is never deleted or overwritten.
-- Folder and file names coming from the remote listing must be a single plain
-  path component; anything else is ignored.
+ComfyUI lists model names from local disk. For a cloud-only model, this module
+creates an empty local file with the exact same name. A hidden manifest tracks
+which empty files the plugin owns so cleanup never removes an unrelated local
+file.
 
 This module runs only inside the local ComfyUI process and is not shipped to
 the Modal images.
@@ -18,12 +11,14 @@ the Modal images.
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-PLACEHOLDER_PREFIX: Final[str] = "modal-"
+_MANIFEST_NAME: Final[str] = ".comfyui-modal-placeholders.json"
+_LEGACY_PREFIX: Final[str] = "modal-"
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,16 +32,13 @@ class PlaceholderSyncResult:
 
 
 def placeholder_name(filename: str) -> str:
-    return f"{PLACEHOLDER_PREFIX}{filename}"
+    """Cloud placeholders use the exact remote filename."""
+    return filename
 
 
 def is_placeholder(path: Path) -> bool:
     try:
-        return (
-            path.name.startswith(PLACEHOLDER_PREFIX)
-            and path.is_file()
-            and path.stat().st_size == 0
-        )
+        return path.is_file() and path.stat().st_size == 0
     except OSError:
         return False
 
@@ -54,49 +46,72 @@ def is_placeholder(path: Path) -> bool:
 def local_reference(models_root: Path, folder: str, filename: str) -> str | None:
     """Return how a remote model is visible locally.
 
-    ``"file"``: a real (non-empty) local copy exists under the same name.
-    ``"placeholder"``: a ``modal-`` placeholder exists.
+    ``"file"``: a non-empty local copy exists under the same name.
+    ``"placeholder"``: an empty same-name file exists.
     ``None``: ComfyUI cannot see the model locally.
     """
     if not (_is_plain_name(folder) and _is_plain_name(filename)):
         return None
-    local_dir = models_root / folder
-    if _is_real_file(local_dir / filename):
+    path = models_root / folder / filename
+    if _is_real_file(path):
         return "file"
-    if is_placeholder(local_dir / placeholder_name(filename)):
+    if is_placeholder(path):
         return "placeholder"
     return None
 
 
 def create_placeholder(models_root: Path, folder: str, filename: str) -> Path | None:
-    """Create ``models_root/folder/modal-<filename>`` if it is needed.
+    """Create an empty same-name file if no local file already occupies it.
 
-    Returns the placeholder path when one exists after the call, or ``None``
-    when no placeholder is needed (a real local copy exists) or allowed
-    (invalid name, or a non-empty file already uses the placeholder name).
+    Returns the path when this plugin already owns or creates the placeholder.
+    Existing files, including unrelated zero-byte files, are never overwritten
+    or added to the ownership manifest.
     """
     if not (_is_plain_name(folder) and _is_plain_name(filename)):
         return None
     local_dir = models_root / folder
-    if _is_real_file(local_dir / filename):
+    dest = local_dir / filename
+    key = _manifest_key(folder, filename)
+    manifest = _read_manifest(models_root)
+
+    if _is_real_file(dest):
+        if key in manifest:
+            manifest.remove(key)
+            _write_manifest(models_root, manifest)
         return None
-    dest = local_dir / placeholder_name(filename)
     if dest.exists():
-        return dest if is_placeholder(dest) else None
+        if key in manifest and is_placeholder(dest):
+            return dest
+        return None
+
     local_dir.mkdir(parents=True, exist_ok=True)
-    dest.touch()
+    try:
+        with dest.open("xb"):
+            pass
+    except FileExistsError:
+        return dest if key in manifest and is_placeholder(dest) else None
+
+    manifest.add(key)
+    _write_manifest(models_root, manifest)
     return dest
 
 
 def remove_placeholder(models_root: Path, folder: str, filename: str) -> bool:
-    """Remove the placeholder for a model. Never removes non-empty files."""
+    """Remove only an empty placeholder recorded as plugin-owned."""
     if not (_is_plain_name(folder) and _is_plain_name(filename)):
         return False
-    dest = models_root / folder / placeholder_name(filename)
-    if not is_placeholder(dest):
+    key = _manifest_key(folder, filename)
+    manifest = _read_manifest(models_root)
+    dest = models_root / folder / filename
+    if key not in manifest:
         return False
-    dest.unlink()
-    return True
+    manifest.remove(key)
+    if is_placeholder(dest):
+        dest.unlink()
+        _write_manifest(models_root, manifest)
+        return True
+    _write_manifest(models_root, manifest)
+    return False
 
 
 def sync_placeholders(
@@ -104,13 +119,16 @@ def sync_placeholders(
     remote_models: Iterable[Mapping[str, object]],
     folders: Iterable[str] | None = None,
 ) -> PlaceholderSyncResult:
-    """Make local placeholders match a listing of remote models.
+    """Make managed placeholders match a listing of remote models.
 
     ``remote_models`` items need ``folder`` and ``name`` keys. Missing
-    placeholders are created. Stale ones (no longer on the remote, or now
-    shadowed by a real local copy) are removed, but only inside ``folders``.
-    Pass ``folders`` when the listing covers only some folders; ``None`` means
-    the listing is complete and every local folder is checked.
+    placeholders are created. Stale managed placeholders are removed only
+    inside ``folders``. Pass ``folders`` when the listing covers only some
+    folders; ``None`` means the listing is complete.
+
+    Empty legacy ``modal-<name>`` files are migrated to exact-name placeholders
+    when the corresponding cloud model still exists, and stale legacy files
+    are removed.
     """
     expected: set[tuple[str, str]] = set()
     for item in remote_models:
@@ -120,45 +138,80 @@ def sync_placeholders(
             if _is_plain_name(folder) and _is_plain_name(name):
                 expected.add((folder, name))
 
-    created: list[str] = []
-    for folder, name in sorted(expected):
-        dest = models_root / folder / placeholder_name(name)
-        if dest.exists():
-            continue
-        if create_placeholder(models_root, folder, name) is not None:
-            created.append(f"{folder}/{dest.name}")
-
     if folders is None:
-        scope = [p.name for p in _subdirectories(models_root)]
+        scope = {p.name for p in _subdirectories(models_root)}
+        scope.update(folder for folder, _ in expected)
     else:
-        scope = [f for f in folders if _is_plain_name(f)]
+        scope = {folder for folder in folders if _is_plain_name(folder)}
+
+    created: list[str] = []
+    manifest = _read_manifest(models_root)
+    for folder, name in sorted(expected):
+        key = _manifest_key(folder, name)
+        was_managed = key in manifest and is_placeholder(models_root / folder / name)
+        dest = create_placeholder(models_root, folder, name)
+        manifest = _read_manifest(models_root)
+        if dest is not None and not was_managed:
+            created.append(f"{folder}/{name}")
 
     removed: list[str] = []
-    for folder in sorted(set(scope)):
+    # Remove only empty files created by the old, prefixed naming scheme.
+    for folder in sorted(scope):
         local_dir = models_root / folder
         if not local_dir.is_dir():
             continue
         for path in sorted(local_dir.iterdir()):
-            if not is_placeholder(path):
+            if not path.name.startswith(_LEGACY_PREFIX) or not is_placeholder(path):
                 continue
-            real_name = path.name[len(PLACEHOLDER_PREFIX):]
-            shadowed = _is_real_file(local_dir / real_name)
-            if (folder, real_name) not in expected or shadowed:
+            remote_name = path.name[len(_LEGACY_PREFIX):]
+            if (folder, remote_name) in expected:
+                dest = create_placeholder(models_root, folder, remote_name)
+                if dest is not None and f"{folder}/{remote_name}" not in created:
+                    created.append(f"{folder}/{remote_name}")
+            path.unlink()
+            removed.append(f"{folder}/{path.name}")
+
+    original_manifest = _read_manifest(models_root)
+    remaining_manifest = set(original_manifest)
+    for key in sorted(original_manifest):
+        folder, name = key.split("/", 1)
+        if folder not in scope:
+            continue
+        path = models_root / folder / name
+        if (folder, name) not in expected or _is_real_file(path) or not path.exists():
+            remaining_manifest.discard(key)
+            if is_placeholder(path):
                 path.unlink()
-                removed.append(f"{folder}/{path.name}")
+                removed.append(f"{folder}/{name}")
+
+    if remaining_manifest != original_manifest:
+        _write_manifest(models_root, remaining_manifest)
 
     return PlaceholderSyncResult(created=tuple(created), removed=tuple(removed))
 
 
 def collect_placeholder_names(models_root: Path) -> frozenset[str]:
-    """Names of all placeholder files directly inside ``models_root/<folder>/``."""
+    """Return legacy names whose same-name cloud model is locally available."""
     names: set[str] = set()
+    managed = _read_manifest(models_root)
+    # Old workflows saved the former placeholder name. Keep accepting those
+    # references after the prefixed files have been migrated and removed.
+    for key in managed:
+        folder, filename = key.split("/", 1)
+        if is_placeholder(models_root / folder / filename):
+            names.add(f"{_LEGACY_PREFIX}{filename}")
     for local_dir in _subdirectories(models_root):
         try:
             entries = list(local_dir.iterdir())
         except OSError:
             continue
-        names.update(path.name for path in entries if is_placeholder(path))
+        for path in entries:
+            if (
+                path.name.startswith(_LEGACY_PREFIX)
+                and _manifest_key(local_dir.name, path.name) not in managed
+                and is_placeholder(path)
+            ):
+                names.add(path.name)
     return frozenset(names)
 
 
@@ -166,12 +219,7 @@ def strip_placeholder_prefixes(
     workflow: dict[str, object],
     placeholder_names: Iterable[str],
 ) -> dict[str, object]:
-    """Return a copy of an API-format workflow with placeholder names replaced.
-
-    Only input values that exactly match an existing placeholder file name are
-    rewritten, so unrelated strings that happen to start with ``modal-`` (for
-    example a SaveImage ``filename_prefix``) are left alone.
-    """
+    """Rewrite only saved workflow references to still-existing legacy files."""
     names = frozenset(placeholder_names)
     prepared = copy.deepcopy(workflow)
     if not names:
@@ -184,8 +232,35 @@ def strip_placeholder_prefixes(
             continue
         for key, value in inputs.items():
             if isinstance(value, str) and value in names:
-                inputs[key] = value[len(PLACEHOLDER_PREFIX):]
+                inputs[key] = value[len(_LEGACY_PREFIX):]
     return prepared
+
+
+def _manifest_key(folder: str, filename: str) -> str:
+    return f"{folder}/{filename}"
+
+
+def _read_manifest(models_root: Path) -> set[str]:
+    try:
+        data = json.loads((models_root / _MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(data, list):
+        return set()
+    return {
+        item for item in data
+        if isinstance(item, str)
+        and len(item.split("/")) == 2
+        and all(_is_plain_name(part) for part in item.split("/"))
+    }
+
+
+def _write_manifest(models_root: Path, entries: set[str]) -> None:
+    models_root.mkdir(parents=True, exist_ok=True)
+    manifest_path = models_root / _MANIFEST_NAME
+    temp_path = models_root / f"{_MANIFEST_NAME}.tmp"
+    temp_path.write_text(json.dumps(sorted(entries), indent=2), encoding="utf-8")
+    temp_path.replace(manifest_path)
 
 
 def _is_plain_name(value: object) -> bool:

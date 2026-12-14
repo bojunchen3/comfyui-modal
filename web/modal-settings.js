@@ -329,7 +329,7 @@ function showToast(message, type) {
   setTimeout(() => { toast.remove(); }, 2100);
 }
 
-// Re-read node definitions so new/removed modal- placeholders show up in dropdowns.
+// Re-read node definitions so new/removed model placeholders show up in dropdowns.
 async function refreshNodeDropdowns() {
   try {
     if (typeof app.refreshComboInNodes === "function") {
@@ -512,7 +512,7 @@ function renderModelList(data) {
         row.appendChild(size);
       }
 
-      // Local reference button: a zero-byte modal-<name> file makes the model
+      // Local reference button: a zero-byte same-name file makes the model
       // appear in node dropdowns. Green = already visible locally.
       const injectBtn = document.createElement("button");
       const setInjectState = (local) => {
@@ -522,8 +522,8 @@ function renderModelList(data) {
         injectBtn.title = local === "file"
           ? "A local copy exists - already visible in node dropdowns"
           : local === "placeholder"
-            ? `Visible in node dropdowns as modal-${file.name}`
-            : "Create a local placeholder (modal-" + file.name + ") so node dropdowns list this cloud model";
+          ? `Visible in node dropdowns as ${file.name}`
+          : "Create a local placeholder (" + file.name + ") so node dropdowns list this cloud model";
         injectBtn.style.cssText = `
           background: transparent; border: 1px solid ${referenced ? "#3a5" : "#557"};
           color: ${referenced ? "#3a3" : "#99b"};

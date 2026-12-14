@@ -328,7 +328,7 @@ def _group_models_for_panel(remote_models: list) -> dict:
 
 
 def _sync_placeholders_safe(remote_models: list, folders=None):
-    """Sync local modal- placeholders; never fails the calling request."""
+    """Sync local same-name placeholders; never fails the calling request."""
     try:
         result = sync_placeholders(Path(_MODELS_ROOT), remote_models, folders)
     except OSError as e:
@@ -756,7 +756,7 @@ async def _execute_job(item: tuple, item_id: int):
     success = False
     outputs = {}
     try:
-        # Placeholders appear in dropdowns as modal-<name>; Modal has the real <name>.
+        # Local placeholders keep the same model filename used by Modal.
         remote_workflow = strip_placeholder_prefixes(
             workflow,
             collect_placeholder_names(Path(_MODELS_ROOT)),
@@ -1081,13 +1081,14 @@ if _server:
 
     @_server.routes.post("/comfymodal/models/inject")
     async def modal_inject_placeholder(request: web.Request) -> web.Response:
-        """Create a local modal-<filename> placeholder so node dropdowns list the model."""
+        """Create a same-name local placeholder so node dropdowns list the model."""
         body = await request.json()
         folder = body.get("folder", "")
         filename = body.get("filename", "")
         models_root = Path(_MODELS_ROOT)
-        if local_reference(models_root, folder, filename) == "file":
-            return web.json_response({"status": "ok", "local": "file", "name": filename})
+        local_state = local_reference(models_root, folder, filename)
+        if local_state is not None:
+            return web.json_response({"status": "ok", "local": local_state, "name": filename})
         try:
             dest = create_placeholder(models_root, folder, filename)
         except OSError as e:

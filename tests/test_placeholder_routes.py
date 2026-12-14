@@ -153,13 +153,14 @@ def test_models_route_syncs_placeholders_and_reports_local_state(
     assert resp.data["vae"] == [{"name": "ae.safetensors", "size": 4, "folder": "vae", "local": "file"}]
     assert resp.data["loras"] == []
     assert resp.data["_placeholders"] == {"changed": True}
-    assert (models / "checkpoints" / "modal-sdxl.safetensors").exists()
-    assert (models / "unet" / "modal-flux.safetensors").exists()
+    assert (models / "checkpoints" / "sdxl.safetensors").exists()
+    assert (models / "unet" / "flux.safetensors").exists()
     assert not (models / "vae" / "modal-ae.safetensors").exists()
-    assert not (models / "loras" / "modal-old.safetensors").exists()
+    assert not (models / "loras" / "old.safetensors").exists()
     # The listing covers every volume folder, including ones the panel does not show:
     # placeholders are created and pruned there too.
-    assert (models / "clip_vision" / "modal-vit.safetensors").exists()
+    assert (models / "clip_vision" / "vit.safetensors").exists()
+    assert not (models / "clip_vision" / "modal-vit.safetensors").exists()
     assert not (models / "ipadapter" / "modal-gone.safetensors").exists()
 
 
@@ -171,12 +172,12 @@ def test_inject_and_delete_routes_manage_placeholder(
         return {"status": "ok", "deleted": f"{folder}/{filename}"}
 
     _module, handlers = _load_node(monkeypatch, tmp_path, _fake_client(delete_model=delete_model))
-    placeholder = tmp_path / "models" / "vae" / "modal-ae.safetensors"
+    placeholder = tmp_path / "models" / "vae" / "ae.safetensors"
 
     resp = asyncio.run(handlers[("POST", "/comfymodal/models/inject")](
         _Request({"folder": "vae", "filename": "ae.safetensors"}),
     ))
-    assert resp.data == {"status": "ok", "local": "placeholder", "name": "modal-ae.safetensors"}
+    assert resp.data == {"status": "ok", "local": "placeholder", "name": "ae.safetensors"}
     assert placeholder.exists()
 
     resp = asyncio.run(handlers[("DELETE", "/comfymodal/models/{folder}/{filename}")](
@@ -203,10 +204,10 @@ def test_execute_job_sends_real_model_names_to_modal(
 
     module, _handlers = _load_node(monkeypatch, tmp_path, _fake_client(run_prompt=run_prompt))
     (tmp_path / "models" / "checkpoints").mkdir(parents=True)
-    (tmp_path / "models" / "checkpoints" / "modal-sdxl.safetensors").touch()
+    (tmp_path / "models" / "checkpoints" / "sdxl.safetensors").touch()
 
     workflow = {
-        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "modal-sdxl.safetensors"}},
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sdxl.safetensors"}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "modal-run"}},
     }
     item = (1, "prompt-1", workflow, {"client_id": "c1"}, ["4", "9"], {})

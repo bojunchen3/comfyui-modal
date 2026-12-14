@@ -124,10 +124,10 @@ Modal 앱이 백그라운드에서 자동으로 배포됩니다. 진행 상황�
 | **모델 목록 보기** | 사이드바 Models 섹션. v2.0.3부터는 CPU 전용의 작은 Modal 함수가 목록을 읽으므로, 목록을 불러오거나 새로 고쳐도 GPU 컨테이너가 깨어나지 않습니다 |
 | **모델 다운로드** | Add Model에 URL + 파일명 입력 후 Download 클릭 |
 | **모델 삭제** | 모델 옆 ✕ 버튼 클릭 |
-| **클라우드 모델을 노드에서 사용** | 노드 드롭다운에서 `modal-<파일명>` 선택. 0바이트 placeholder는 자동으로 생성됩니다(아래 참고) |
+| **클라우드 모델을 노드에서 사용** | 노드 드롭다운에서 `<파일명>` 선택. 같은 이름의 0바이트 placeholder가 자동으로 생성됩니다(아래 참고) |
 | **placeholder 수동 생성** | 모델 옆 ⬇L 클릭. ✓L은 이미 드롭다운에 보인다는 뜻입니다 |
 
-**Placeholder.** ComfyUI는 디스크에 있는 모델 파일만 목록에 보여 주므로, Modal 볼륨의 모델마다 로컬 `models/`의 같은 폴더에 빈 `modal-<파일명>` 파일을 만듭니다. 다운로드 직후, Models 목록을 불러오거나 새로 고칠 때, **Sync → Refresh status**를 누를 때 생성되며, 두 경우 모두 볼륨에서 사라진 모델의 placeholder도 정리합니다. Modal로 프롬프트를 보낼 때 `modal-` 접두사가 자동으로 제거되어 클라우드 GPU가 실제 파일을 불러옵니다. placeholder는 빈 파일이라 **Modal ON** 상태에서만 동작합니다. Local 모드에서는 실제 로컬 모델 파일을 사용하세요.
+**Placeholder.** ComfyUI는 디스크에 있는 모델 파일만 목록에 보여 주므로, 클라우드에만 있는 모델마다 로컬 `models/`의 해당 폴더에 클라우드와 동일한 파일명의 빈 파일을 만듭니다. 다운로드 직후, Models 목록을 불러오거나 새로 고칠 때, **Sync → Refresh status**를 누를 때 생성됩니다. 숨김 manifest가 노드가 만든 placeholder를 기록하여, 다른 로컬 파일을 지우지 않고 오래된 placeholder만 정리합니다. 워크플로는 로컬과 클라우드에서 같은 파일명을 사용합니다. 빈 placeholder는 **Modal ON**에서만 사용할 수 있으므로 Local 모드에서는 실제 로컬 모델 파일을 사용하세요.
 
 ### 자동 사전 검사와 동기화 (v2.1.0)
 
@@ -193,7 +193,7 @@ ComfyUI를 재시작하세요. `comfyapp.py`가 변경되었다면 시작 시 �
 | **배포 타임아웃** | ↑ Deploy 버튼으로 재시도 |
 | **Models에 503 표시** | 아직 배포 전 — ↑ Deploy 클릭 |
 | **프롬프트가 Modal로 가지 않음** | 사이드바 Modal ON 토글 확인 |
-| **노드 드롭다운에 모델이 안 보임** | Models 목록의 ↺ Refresh(또는 모델 옆 ⬇L)를 누른 뒤 `modal-<파일명>`을 찾으세요 |
+| **노드 드롭다운에 모델이 안 보임** | Models 목록의 ↺ Refresh(또는 모델 옆 ⬇L)를 누른 뒤 클라우드와 동일한 파일명을 찾으세요 |
 | **unet_name 드롭다운이 비어있음** | Add Model로 모델 다운로드 — `unet` 폴더 지원 |
 
 ---
@@ -289,9 +289,9 @@ URL에 `https://`가 없는 채로 전송됐습니다.
 Modal Volume의 모델은 클라우드에 저장됩니다. ComfyUI의 로컬 파일 스캐너가 이를 인식하지 못합니다.
 
 **해결**
-v2.0.3에서 수정됐습니다(v2.0.0~v2.0.2에서는 placeholder가 생성되지 않았습니다). 다운로드 직후와 Models 목록을 불러올 때마다 로컬 `models/` 디렉토리에 빈 placeholder 파일(`modal-<파일명>`)이 생성됩니다. 노드에서 `modal-<파일명>` 항목을 선택하세요.
+v2.0.3에서 수정됐습니다(v2.0.0~v2.0.2에서는 placeholder가 생성되지 않았습니다). 다운로드 직후와 Models 목록을 불러올 때마다 로컬 `models/` 디렉토리에 클라우드와 동일한 파일명의 빈 placeholder가 생성됩니다. 노드에서 해당 파일명을 선택하세요.
 
-placeholder가 없으면 Models 목록에서 해당 모델 옆 **⬇L** 버튼을 클릭해 수동으로 생성하세요. 생성·삭제 대상은 빈 `modal-*` 파일뿐이라 실제 모델 파일은 건드리지 않습니다.
+placeholder가 없으면 Models 목록에서 해당 모델 옆 **⬇L** 버튼을 클릭해 수동으로 생성하세요. 숨김 manifest에 기록된 placeholder 중 아직 빈 파일인 경우에만 삭제하므로 기존 로컬 모델 파일은 보존됩니다. 기존 `modal-<파일명>` placeholder는 Models 목록을 새로 고칠 때 마이그레이션됩니다.
 
 ---
 
@@ -301,13 +301,7 @@ placeholder가 없으면 Models 목록에서 해당 모델 옆 **⬇L** 버튼�
 
 **1. placeholder 파일 삭제**
 
-```bash
-# Mac / Linux
-find /path/to/ComfyUI/models -name "modal-*" -delete
-
-# Windows (PowerShell)
-Get-ChildItem -Path "C:\ComfyUI_windows_portable\ComfyUI\models" -Recurse -Filter "modal-*" | Remove-Item
-```
+`models` 디렉토리의 숨김 파일 `.comfyui-modal-placeholders.json`에 노드가 만든 placeholder가 기록됩니다. 기록된 경로 중 아직 0바이트인 파일만 삭제한 다음 manifest를 삭제하세요. 모든 빈 모델 파일을 일괄 삭제하지 마세요. 사용자가 만든 파일이 포함될 수 있습니다.
 
 **2. 커스텀 노드 삭제**
 

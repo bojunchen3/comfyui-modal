@@ -124,10 +124,10 @@ Models are stored in a Modal Volume (`comfyui-models`), not locally.
 | **View models** | Models section in the sidebar. Since v2.0.3 the list is read by a small CPU-only Modal function, so loading or refreshing it no longer wakes a GPU container |
 | **Download a model** | Paste URL + filename in Add Model, click Download |
 | **Delete a model** | Click ✕ next to any model |
-| **Use a cloud model in nodes** | Pick `modal-<filename>` in the node dropdown. These zero-byte placeholders are created automatically (see below) |
+| **Use a cloud model in nodes** | Pick `<filename>` in the node dropdown. A same-name zero-byte placeholder is created automatically (see below) |
 | **Create a placeholder manually** | Click ⬇L next to the model. ✓L means it is already visible in dropdowns |
 
-**Placeholders.** ComfyUI only lists model files it can see on disk, so for each model on the Modal volume the node creates an empty `modal-<filename>` file in the matching local `models/` folder. This happens after a download, whenever the Models list loads or refreshes, and on **Sync → Refresh status**. Both listings also remove placeholders for models that are gone from the volume. When a prompt is sent to Modal, the `modal-` prefix is removed so the cloud GPU loads the real file. Placeholders are empty, so they only work with **Modal ON**. In Local mode, use a real local copy of the model.
+**Placeholders.** ComfyUI only lists model files it can see on disk, so for each cloud-only model the node creates an empty file with the exact cloud filename in the matching local `models/` folder. This happens after a download, whenever the Models list loads or refreshes, and on **Sync → Refresh status**. A hidden manifest tracks the placeholders created by the node so it can remove stale ones without deleting unrelated local files. Workflows use the same filename locally and in the cloud. Empty placeholders only work with **Modal ON**; in Local mode, use a real local model file.
 
 ### Automatic preflight and sync (v2.1.0)
 
@@ -193,7 +193,7 @@ Restart ComfyUI. If `comfyapp.py` changed, the new version deploys automatically
 | **Deploy timed out** | Click ↑ Deploy to retry |
 | **503 on Models** | App not deployed yet — click ↑ Deploy |
 | **Prompts not going to Modal** | Check the Modal ON toggle in the sidebar |
-| **Model not showing in node dropdowns** | Click ↺ Refresh in the Models list (or ⬇L next to the model), then look for `modal-<filename>` |
+| **Model not showing in node dropdowns** | Click ↺ Refresh in the Models list (or ⬇L next to the model), then look for the exact cloud filename |
 | **unet_name dropdown empty** | Download the model via Add Model — `unet` folder is supported |
 
 ---
@@ -289,9 +289,9 @@ Already patched. The URL field now auto-prepends `https://` if missing. Update t
 Modal Volume models are stored in the cloud. ComfyUI's local file scanner cannot see them.
 
 **Fix**
-Fixed in v2.0.3 (placeholders were missing in v2.0.0–v2.0.2). A zero-byte placeholder file (`modal-<filename>`) is created in the local `models/` directory after each download and whenever the Models list loads. Select the `modal-<filename>` entry in the node.
+Fixed in v2.0.3 (placeholders were missing in v2.0.0–v2.0.2). A zero-byte placeholder file with the exact cloud filename is created in the local `models/` directory after each download and whenever the Models list loads. Select that filename in the node.
 
-If a placeholder is missing, click **⬇L** next to the model in the Models list to create it manually. Only empty `modal-*` files are ever created or removed, so real model files are never touched.
+If a placeholder is missing, click **⬇L** next to the model in the Models list to create it manually. The node records its own placeholders in a hidden manifest and only removes a recorded file if it is still empty; existing local model files are preserved. Old `modal-<filename>` placeholders are migrated when the Models list refreshes.
 
 ---
 
@@ -299,15 +299,9 @@ If a placeholder is missing, click **⬇L** next to the model in the Models list
 
 Removing the custom node folder does **not** automatically clean up placeholder files. To fully uninstall:
 
-**1. Remove placeholder files**
+**1. Remove placeholders**
 
-```bash
-# Mac / Linux
-find /path/to/ComfyUI/models -name "modal-*" -delete
-
-# Windows (PowerShell)
-Get-ChildItem -Path "C:\ComfyUI_windows_portable\ComfyUI\models" -Recurse -Filter "modal-*" | Remove-Item
-```
+The hidden `.comfyui-modal-placeholders.json` file in the models directory lists placeholders created by the node. Remove only the listed files that are still zero bytes, then remove the manifest. Do not delete every zero-byte model file; some may be user-created.
 
 **2. Remove the custom node**
 
